@@ -57,6 +57,12 @@ export default async function LoginPage({
         >
           로그인
         </button>
+        <Link
+          href="/login/forgot"
+          className="text-center text-sm text-ink-soft underline decoration-line-strong underline-offset-2 transition-colors hover:text-ink"
+        >
+          비밀번호를 잊으셨나요?
+        </Link>
       </form>
 
       <p className="text-center text-sm text-ink-soft">

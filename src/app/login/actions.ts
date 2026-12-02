@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { RECOVERY_COOKIE } from "@/lib/password-recovery";
 
 export async function login(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim();
@@ -83,4 +85,78 @@ export async function logout() {
   await supabase.auth.signOut();
   revalidatePath("/", "layout");
   redirect("/login");
+}
+
+// 비밀번호 재설정 메일 요청. 가입 여부를 노출하지 않도록
+// 이메일이 없어도 같은 안내를 보여준다(열거 공격 방지).
+export async function requestPasswordReset(formData: FormData) {
+  const email = String(formData.get("email") ?? "").trim();
+  if (!email) {
+    redirect("/login/forgot?error=" + encodeURIComponent("이메일을 입력해주세요."));
+  }
+
+  const h = await headers();
+  const host = h.get("x-forwarded-host") ?? h.get("host");
+  const proto = h.get("x-forwarded-proto") ?? "https";
+
+  const supabase = await createClient();
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: `${proto}://${host}/auth/confirm`,
+  });
+
+  if (error?.code === "over_email_send_rate_limit") {
+    redirect(
+      "/login/forgot?error=" +
+        encodeURIComponent("메일 발송 한도에 걸렸어요. 잠시 뒤 다시 시도해주세요."),
+    );
+  }
+
+  redirect(
+    "/login/forgot?notice=" +
+      encodeURIComponent(
+        "가입된 이메일이라면 재설정 링크를 보냈어요. 메일함을 확인해주세요.",
+      ),
+  );
+}
+
+// 재설정 링크를 통과한 세션에서 새 비밀번호를 정한다.
+export async function updatePassword(formData: FormData) {
+  const password = String(formData.get("password") ?? "");
+  const confirm = String(formData.get("password_confirm") ?? "");
+
+  if (password.length < 6) {
+    redirect(
+      "/reset-password?error=" + encodeURIComponent("비밀번호는 6자 이상이어야 합니다."),
+    );
+  }
+  if (password !== confirm) {
+    redirect(
+      "/reset-password?error=" + encodeURIComponent("두 비밀번호가 서로 달라요."),
+    );
+  }
+
+  const cookieStore = await cookies();
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user || !cookieStore.get(RECOVERY_COOKIE)) {
+    redirect(
+      "/login/forgot?error=" +
+        encodeURIComponent("재설정 시간이 지났어요. 링크를 다시 요청해주세요."),
+    );
+  }
+
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) {
+    const message =
+      error.code === "same_password"
+        ? "이전과 다른 비밀번호를 입력해주세요."
+        : "비밀번호 변경에 실패했습니다. 다시 시도해주세요.";
+    redirect("/reset-password?error=" + encodeURIComponent(message));
+  }
+
+  cookieStore.delete(RECOVERY_COOKIE);
+  revalidatePath("/", "layout");
+  redirect("/dashboard");
 }
